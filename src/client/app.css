@@ -327,18 +327,43 @@ p {
   align-items: center;
   gap: 6px;
 }
-.where-pill {
+.join-pill {
+  position: relative;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--brand-ink);
+  border-radius: 999px;
+  min-block-size: 1.75rem;
+  padding: 0 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.join-pill.joined {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border-color: transparent;
+}
+/* 44px to tap, 28px to see */
+@media (pointer: coarse) {
+  .join-pill::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+}
+.where-chip {
+  align-self: flex-start;
   font-size: 0.75rem;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 999px;
-  padding: 3px 10px;
-  max-inline-size: 100%;
+  color: var(--muted);
+  margin-block: 8px 2px;
 }
 .inline-body {
   flex: 1;
-  padding: 6px 14px 14px;
+  padding: 0 14px 14px;
   display: flex;
   flex-direction: column;
 }
@@ -424,11 +449,17 @@ p {
 .translate-box .hint {
   color: var(--you-ink);
 }
+.dir-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 6px;
+}
 .dir {
   font-size: 0.75rem;
   font-weight: 700;
   display: block;
-  margin-block-end: 8px;
 }
 .mini {
   display: block;
@@ -851,4 +882,31 @@ textarea.field-text.short {
 .empty-list {
   color: var(--muted);
   font-size: 0.875rem;
+}
+
+/* ---------- the bot (BoopFace) ---------- */
+boop-face {
+  display: block;
+  flex: none;
+}
+/* Hold the bot's space until its code loads, so nothing shifts when it appears. */
+boop-face:not(:defined) {
+  inline-size: var(--bot-size);
+  block-size: var(--bot-size);
+}
+.bot-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-block: 2px 12px;
+}
+.bot-say {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 4px;
+  padding: 6px 10px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
 }

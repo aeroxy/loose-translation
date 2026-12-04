@@ -4,5 +4,6 @@
 /dist/
 /public/*.js*
 /public/*.css*
+/public/chunks/
 /.env
 /.vscode

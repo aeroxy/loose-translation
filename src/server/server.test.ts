@@ -277,6 +277,7 @@ test('a post without a thread has nothing to show', async () => {
   assert.deepEqual<GetThreadRsp>(await rsp.json(), {
     thread: null,
     translations: [],
+    joined: false,
   })
   assert.equal(listings, 0)
 })
@@ -474,10 +475,16 @@ test('new threads need a player and a good thread', async () => {
   assert.equal(posts.length, 0)
 })
 
-test('joining subscribes the player', async () => {
+test('joining subscribes the player, and the game stops asking', async () => {
+  playerPost()
+  assert.equal((await threadOf()).joined, false)
   assert.equal((await post(Endpoint.Subscribe)).status, 200)
   assert.equal(subscribed, 1)
+  assert.equal((await threadOf()).joined, true)
+  username = undefined
   userId = undefined
+  // Logged out, there's nobody to have joined.
+  assert.equal((await threadOf()).joined, false)
   assert.deepEqual(await errorOf(post(Endpoint.Subscribe)), [
     401,
     'log in to join',
