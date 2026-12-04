@@ -45,6 +45,10 @@ let username: string | undefined
 let postData: GamePostData | undefined
 let modPerms: string[]
 let failNextPost: boolean
+/** The next Reddit post waits for this, then fails, like a call that times out. */
+let slowFailingPost: Promise<void> | undefined
+/** A key whose writes fail, as if Redis were down. */
+let failingKey: string | undefined
 let subscribed: number
 let listings: number
 let listed: ListedComment[]
@@ -65,6 +69,7 @@ before(async () => {
   redis.get = async key => values.get(key)
   // Like Devvit's own RedisMock: '' when NX finds the key, 'OK' when set.
   redis.set = async (key, value, options) => {
+    if (key === failingKey) throw Error('redis is down')
     if (options?.nx && values.has(key)) return ''
     values.set(key, value)
     if (options?.expiration) expiries.set(key, options.expiration.getTime())
@@ -81,6 +86,29 @@ before(async () => {
   redis.expire = async (key, seconds) => {
     expiries.set(key, Date.now() + seconds * 1000)
   }
+  // A transaction that queues its writes until exec.
+  redis.watch = async () => {
+    const queued: (() => void)[] = []
+    const tx = {
+      multi: async () => {},
+      set: async (key: string, value: string) => {
+        queued.push(() => values.set(key, value))
+        return tx
+      },
+      del: async (...keys: string[]) => {
+        queued.push(() => {
+          for (const key of keys) values.delete(key)
+        })
+        return tx
+      },
+      exec: async () => {
+        for (const write of queued) write()
+        return []
+      },
+      unwatch: async () => tx,
+    }
+    return tx as unknown as Awaited<ReturnType<typeof redis.watch>>
+  }
 
   reddit.getCurrentUser = async () =>
     userId
@@ -89,6 +117,12 @@ before(async () => {
         } as unknown as User)
       : undefined
   reddit.submitCustomPost = async options => {
+    if (slowFailingPost !== undefined) {
+      const wait = slowFailingPost
+      slowFailingPost = undefined
+      await wait
+      throw Error('reddit timed out')
+    }
     if (failNextPost) {
       failNextPost = false
       throw Error('reddit is down')
@@ -163,6 +197,8 @@ beforeEach(() => {
   postData = undefined
   modPerms = []
   failNextPost = false
+  slowFailingPost = undefined
+  failingKey = undefined
 })
 
 const thread: ThreadInput = {
@@ -400,10 +436,17 @@ test('a new thread is stored before its post, which points at it', async () => {
   assert.equal(posts.length, 1)
 })
 
-test("a refused post doesn't use up the player's hour", async () => {
+test("a refused post doesn't use up the player's hour, or count as today's post", async () => {
   failNextPost = true
   assert.equal((await post(Endpoint.Submit, {thread})).status, 500)
+  assert.equal(values.has(Key.lastPlayerPost), false)
   assert.equal((await post(Endpoint.Submit, {thread})).status, 200)
+})
+
+test("a post Reddit made isn't failed by noting it for the daily seed", async () => {
+  failingKey = Key.lastPlayerPost
+  assert.equal((await post(Endpoint.Submit, {thread})).status, 200)
+  assert.equal(posts.length, 1)
 })
 
 test('new threads need a player and a good thread', async () => {
@@ -521,4 +564,31 @@ test('a failed install post can be retried', async () => {
 
 test('unknown routes are not found', async () => {
   assert.deepEqual(await errorOf(get('/api/nope')), [404, 'not found'])
+})
+
+test('a seed post that outlives its lock leaves later calls alone', async () => {
+  let respond = () => {}
+  slowFailingPost = new Promise<void>(resolve => {
+    respond = resolve
+  })
+  // The first call takes seed 0, then waits on Reddit past its lock.
+  const first = post(Endpoint.OnSchedulerSeed)
+  for (let i = 0; i < 200 && values.get(Key.seedNext) !== '1'; i++)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(values.get(Key.seedNext), '1')
+  values.delete(Key.seedLock)
+
+  // Meanwhile the next call posts seed 1, and yet another holds the lock when the first fails.
+  assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)
+  values.set(Key.seedLock, 'another call')
+  respond()
+  assert.equal((await first).status, 500)
+
+  // The first call neither gave seed 0 back over seed 1 nor freed the other call's lock.
+  assert.equal(values.get(Key.seedNext), '2')
+  assert.equal(values.get(Key.seedLock), 'another call')
+  assert.deepEqual(
+    posts.map(p => p.postData),
+    [{seed: 1}],
+  )
 })

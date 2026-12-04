@@ -1,6 +1,12 @@
 import {randomUUID} from 'node:crypto'
 import type {IncomingMessage, ServerResponse} from 'node:http'
-import {context, type Post, reddit, redis} from '@devvit/web/server'
+import {
+  context,
+  type Post,
+  reddit,
+  redis,
+  type TxClientLike,
+} from '@devvit/web/server'
 import type {
   PartialJsonValue,
   TriggerResponse,
@@ -181,7 +187,7 @@ async function routeSubmit(
     expiration: new Date(Date.now() + hourMs),
   })
   if (!locked) return {error: 'one new thread an hour', status: 429}
-  // Everything is stored before Reddit makes the post, so once it exists nothing can fail.
+  // The thread is stored before Reddit makes the post, so the post never stands without it.
   const postData: GamePostData = {thread: randomUUID()}
   let post: Post
   try {
@@ -189,7 +195,6 @@ async function routeSubmit(
       Key.thread(postData.thread),
       JSON.stringify({...thread, author: username} satisfies Thread),
     )
-    await redis.set(Key.lastPlayerPost, `${Date.now()}`)
     post = await reddit.submitCustomPost({
       title: titleOf(thread),
       runAs: 'USER',
@@ -201,6 +206,10 @@ async function routeSubmit(
     await redis.del(rateKey)
     throw err
   }
+  // Only a hint for the daily seed, so failing to note it mustn't fail a post Reddit already made.
+  await redis
+    .set(Key.lastPlayerPost, `${Date.now()}`)
+    .catch(err => console.error(`last player post not noted; ${err}`))
   return {url: post.url}
 }
 
@@ -255,11 +264,13 @@ async function routeAppInstall(): Promise<TriggerResponse> {
 
 /**
  * Posts the next seed thread as the app. One lock covers every caller (the install trigger, the
- * daily task and the menu), so a seed is never posted twice or skipped. A caller that finds the
- * lock held gets 'busy'.
+ * daily task and the menu), so a seed is never posted twice. A caller that finds the lock held
+ * gets 'busy'.
  */
 async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
-  const locked = await redis.set(Key.seedLock, '1', {
+  // The lock holds a token only this call knows, so it never frees or undoes another call's work.
+  const token = randomUUID()
+  const locked = await redis.set(Key.seedLock, token, {
     nx: true,
     expiration: new Date(Date.now() + minuteMs),
   })
@@ -268,8 +279,9 @@ async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
     const index = Number((await redis.get(Key.seedNext)) ?? 0)
     const seed = seeds[index]
     if (!seed) return 'used up'
-    // Take the seed first, and give it back if Reddit refuses the post. Under the lock nobody
-    // else moves the index in between.
+    // Take the seed first, and give it back if Reddit refuses the post. If the post took so long
+    // that the lock ran out, another call may have moved on: then the seed is skipped instead,
+    // which is better than posting one twice.
     await redis.set(Key.seedNext, `${index + 1}`)
     const postData: GamePostData = {seed: index}
     try {
@@ -279,12 +291,30 @@ async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
         postData,
       })
     } catch (err) {
-      await redis.set(Key.seedNext, `${index}`)
+      await whileHoldingSeedLock(token, tx => tx.set(Key.seedNext, `${index}`))
       throw err
     }
   } finally {
-    await redis.del(Key.seedLock)
+    // If this fails, the lock still runs out on its own within the minute.
+    await whileHoldingSeedLock(token, tx => tx.del(Key.seedLock)).catch(err =>
+      console.error(`seed lock not freed; ${err}`),
+    )
   }
+}
+
+/** Makes `change` in one transaction, but only while `token` still holds the seed lock. */
+async function whileHoldingSeedLock(
+  token: string,
+  change: (tx: TxClientLike) => Promise<unknown>,
+): Promise<void> {
+  const tx = await redis.watch(Key.seedLock)
+  if ((await redis.get(Key.seedLock)) !== token) {
+    await tx.unwatch()
+    return
+  }
+  await tx.multi()
+  await change(tx)
+  await tx.exec()
 }
 
 /** The current post's thread, found through its `postData`. */
