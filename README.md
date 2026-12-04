@@ -1,0 +1,51 @@
+# 小翻译 Loose Translation
+
+A bilingual Reddit game about lines that need translating. Some are between languages, like the kid at the doctor's passing on to mum what the doctor said. Others are within one language: what a boss means by 我们是一个大家庭, or what 我没生气 means at home.
+
+Each post is one line, or a short scene with one line marked. Players write how they'd translate it, Reddit's upvotes rank the translations, and anyone can reveal what really got said. Then anyone can submit a line of their own, which becomes the next post.
+
+Made for [r/chn](https://www.reddit.com/r/chn/). Every button and label is in Chinese and English, and players write in whichever they like.
+
+## Playing
+
+- **Translate:** open a post, write your version, add a tag if you like (#救自己, #说人话, or your own), and post it. It goes up as your own comment on the post.
+- **Vote:** the top translations are the post's comments, ranked by Reddit score. Tap ▲ next to one to open it on Reddit and vote.
+- **Reveal:** what really got said is one tap away, whether or not you've translated.
+- **Submit:** write down where it happened, who was talking (anyone: 妈妈 and the teacher, 老板 and the team, 老公 and 老婆), the line, and optionally what really got said and what happened next. It goes up as your own post. One new thread an hour.
+
+## Posting as you
+
+Translations, new threads and joining the subreddit happen as you, each only when you press its own button. Reddit asks for your permission the first time. Nothing is posted automatically, and nothing in the game waits on you posting.
+
+## For moderators
+
+- Installing the app posts the first thread from a library of 40 seed threads.
+- After that, a seed thread goes up at 12:00 UTC on days when no player has posted a thread in the last 24 hours, until the library runs out.
+- Moderators can post the next seed thread any time from the subreddit menu with **New Loose Translation seed thread**.
+- Translations and threads are ordinary comments and posts under players' names, so Reddit's moderation tools and reports work on them. A comment you remove drops off the game's list within a minute.
+
+## Data and privacy
+
+The app stores, in its storage on Reddit:
+
+- each post's thread, as written, with its author's username
+- for each translation comment: its ID, author's username, tag and text
+- short-lived counters that limit how often a player posts: a few translations a minute and one thread an hour
+- the seed library's position, and when a player last posted a thread
+
+The game makes no outside requests and has no analytics or tracking.
+
+## Development
+
+Requires Node.js 24 or later.
+
+- `npm install`: install dependencies.
+- `npm test`: type check, lint, unit tests, and a build.
+- `npm run playtest [r/sub]`: build on every change and install on a test subreddit.
+- `npm run publish`: build and submit a new version for review.
+
+The code: `src/shared/thread.ts` defines a thread and checks it, for both the browser and the server. `src/server/` has the endpoints and the seed library. `src/client/` has the post shown in the feed (`inline.ts`) and the game it opens (`game.ts`).
+
+## Licence
+
+[BSD 3-Clause](LICENSE).

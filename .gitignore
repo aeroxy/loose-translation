@@ -1,2 +1,8 @@
-/refs
 .DS_Store
+/refs
+/node_modules/
+/dist/
+/public/*.js*
+/public/*.css*
+/.env
+/.vscode

@@ -1,0 +1,23 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 1024 1024"
+  width="1024"
+  height="1024"
+>
+  <title>小翻译 Loose Translation</title>
+  <rect width="1024" height="1024" fill="#ea0027" />
+  <path
+    d="M212,407C320,311 404,311 512,407S704,503 812,407"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="92"
+    stroke-linecap="round"
+  />
+  <path
+    d="M212,617C320,521 404,521 512,617S704,713 812,617"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="92"
+    stroke-linecap="round"
+  />
+</svg>
