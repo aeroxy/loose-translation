@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, type Post, reddit, redis} from '@devvit/web/server'
 import type {
@@ -21,6 +22,7 @@ import {
   commentText,
   fallbackText,
   playerText,
+  readComment,
   type Thread,
   titleOf,
 } from '../shared/thread.ts'
@@ -34,27 +36,36 @@ export const translationsPerMinute: number = 5
 export const maxListed: number = 50
 /** Seconds the top translations stay cached, so busy threads don't list comments on every view. */
 const topCacheSeconds = 30
-const hourMs = 60 * 60_000
+const minuteMs = 60_000
+const hourMs = 60 * minuteMs
 const dayMs = 24 * hourMs
 
 /** Redis keys. */
 export const Key = {
-  /** A post's thread, as JSON. */
-  thread: (postId: string) => `thread:${postId}`,
-  /** A post's translations: comment ID to JSON {by, tag, text}. */
-  translations: (postId: string) => `tr:${postId}`,
+  /** A player's thread, as JSON, under the ID its post's `postData` holds. */
+  thread: (threadId: string) => `thread:${threadId}`,
   /** A post's top translations, cached as JSON. */
   top: (postId: string) => `top:${postId}`,
   /** Index of the next seed thread to post. */
   seedNext: 'seed:next',
+  /** Held while a seed thread goes up, so two callers never post the same one. */
+  seedLock: 'seed:lock',
   /** When a player last posted a thread, in ms since the epoch. */
   lastPlayerPost: 'last-player-post',
   installPost: 'install-post',
-  rateTranslate: (userId: string) => `rate:tr:${userId}`,
+  /** A player's translations in one minute, numbered from the epoch. */
+  rateTranslate: (userId: string, minute: number) =>
+    `rate:tr:${userId}:${minute}`,
   rateSubmit: (userId: string) => `rate:post:${userId}`,
 } as const
 
-type StoredTranslation = Pick<Translation, 'by' | 'tag' | 'text'>
+/**
+ * What a game post carries in its `postData`: the index of the seed it shows, or the ID its
+ * player's thread is stored under. The thread is stored before the post exists, so a post never
+ * stands without one.
+ */
+export type GamePostData = {seed: number} | {thread: string}
+
 type AnyRsp =
   | GetThreadRsp
   | PostTranslateRsp
@@ -114,7 +125,7 @@ async function route(
 async function routeGetThread(): Promise<GetThreadRsp | ErrorRsp> {
   const {postId} = context
   if (!postId) return {error: 'no post', status: 400}
-  const thread = await getThread(postId)
+  const thread = await currentThread()
   return {thread, translations: thread ? await topTranslations(postId) : []}
 }
 
@@ -123,34 +134,28 @@ async function routeTranslate(
 ): Promise<PostTranslateRsp | ErrorRsp> {
   const {postId, userId, username} = context
   if (!userId || !username) return {error: 'log in to translate', status: 401}
-  if (!postId || !(await getThread(postId)))
+  if (!postId || !(await currentThread()))
     return {error: 'this post has no thread', status: 404}
   const body = await readBody(reqMsg, maxBodyBytes)
   if (body === undefined) return {error: 'request too large', status: 413}
   const check = checkTranslation(parseJson(body))
   if (!check.ok) return {error: check.error, status: 400}
-
-  const rateKey = Key.rateTranslate(userId)
-  const count = await redis.incrBy(rateKey, 1)
-  if (count === 1) await redis.expire(rateKey, 60)
-  if (count > translationsPerMinute)
+  if (!(await allowTranslation(userId)))
     return {error: 'too many translations, wait a minute', status: 429}
 
-  const {text, tag} = check.value
+  // Drop the cached list first: once Reddit has the comment, nothing here can fail. The game
+  // reads translations back from the comments, so there's nothing else to store.
+  await redis.del(Key.top(postId))
   const comment = await reddit.submitComment({
     id: postId,
     text: commentText(check.value),
     runAs: 'USER',
   })
-  const stored: StoredTranslation = {by: username, tag, text}
-  await redis.hSet(Key.translations(postId), {
-    [comment.id]: JSON.stringify(stored),
-  })
-  await redis.del(Key.top(postId))
   return {
     translation: {
-      ...stored,
+      ...check.value,
       id: comment.id,
+      by: username,
       score: comment.score,
       permalink: comment.permalink,
     },
@@ -176,20 +181,26 @@ async function routeSubmit(
     expiration: new Date(Date.now() + hourMs),
   })
   if (!locked) return {error: 'one new thread an hour', status: 429}
+  // Everything is stored before Reddit makes the post, so once it exists nothing can fail.
+  const postData: GamePostData = {thread: randomUUID()}
   let post: Post
   try {
+    await redis.set(
+      Key.thread(postData.thread),
+      JSON.stringify({...thread, author: username} satisfies Thread),
+    )
+    await redis.set(Key.lastPlayerPost, `${Date.now()}`)
     post = await reddit.submitCustomPost({
       title: titleOf(thread),
       runAs: 'USER',
       userGeneratedContent: {text: playerText(thread)},
       textFallback: {text: fallbackText(thread)},
+      postData,
     })
   } catch (err) {
     await redis.del(rateKey)
     throw err
   }
-  await saveThread(post.id, {...thread, author: username})
-  await redis.set(Key.lastPlayerPost, `${Date.now()}`)
   return {url: post.url}
 }
 
@@ -206,7 +217,11 @@ async function routeMenuNewSeed(): Promise<UiResponse> {
   if (!perms?.length)
     return {showToast: 'Only moderators can post seed threads.'}
   const post = await postNextSeed()
-  if (!post) return {showToast: 'All the seed threads are posted.'}
+  if (post === 'busy')
+    return {
+      showToast: 'A seed thread is already going up. Try again in a minute.',
+    }
+  if (post === 'used up') return {showToast: 'All the seed threads are posted.'}
   return {
     showToast: {text: 'Seed thread posted.', appearance: 'success'},
     navigateTo: post.url,
@@ -226,7 +241,7 @@ async function routeAppInstall(): Promise<TriggerResponse> {
   // the lock and posts nothing, and a later reinstall posts again. Redis answers '' when NX skips.
   const locked = await redis.set(Key.installPost, '1', {
     nx: true,
-    expiration: new Date(Date.now() + 10 * 60_000),
+    expiration: new Date(Date.now() + 10 * minuteMs),
   })
   if (!locked) return {}
   try {
@@ -238,71 +253,96 @@ async function routeAppInstall(): Promise<TriggerResponse> {
   return {}
 }
 
-/** Posts the next seed thread as the app, or nothing once the library is used up. */
-async function postNextSeed(): Promise<Post | undefined> {
-  const index = (await redis.incrBy(Key.seedNext, 1)) - 1
-  const seed = seeds[index]
-  if (!seed) return
-  let post: Post
+/**
+ * Posts the next seed thread as the app. One lock covers every caller (the install trigger, the
+ * daily task and the menu), so a seed is never posted twice or skipped. A caller that finds the
+ * lock held gets 'busy'.
+ */
+async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
+  const locked = await redis.set(Key.seedLock, '1', {
+    nx: true,
+    expiration: new Date(Date.now() + minuteMs),
+  })
+  if (!locked) return 'busy'
   try {
-    post = await reddit.submitCustomPost({
-      title: titleOf(seed),
-      textFallback: {text: fallbackText(seed)},
-    })
-  } catch (err) {
-    // Give the seed back, so the next run posts it instead of skipping it.
-    await redis.incrBy(Key.seedNext, -1)
-    throw err
+    const index = Number((await redis.get(Key.seedNext)) ?? 0)
+    const seed = seeds[index]
+    if (!seed) return 'used up'
+    // Take the seed first, and give it back if Reddit refuses the post. Under the lock nobody
+    // else moves the index in between.
+    await redis.set(Key.seedNext, `${index + 1}`)
+    const postData: GamePostData = {seed: index}
+    try {
+      return await reddit.submitCustomPost({
+        title: titleOf(seed),
+        textFallback: {text: fallbackText(seed)},
+        postData,
+      })
+    } catch (err) {
+      await redis.set(Key.seedNext, `${index}`)
+      throw err
+    }
+  } finally {
+    await redis.del(Key.seedLock)
   }
-  await saveThread(post.id, {...seed, author: context.appSlug})
-  return post
 }
 
-async function getThread(postId: string): Promise<Thread | null> {
-  const json = await redis.get(Key.thread(postId))
-  return json ? (parseJson(json) as Thread) : null
-}
-
-async function saveThread(postId: string, thread: Thread): Promise<void> {
-  await redis.set(Key.thread(postId), JSON.stringify(thread))
+/** The current post's thread, found through its `postData`. */
+async function currentThread(): Promise<Thread | null> {
+  const data = context.postData
+  if (typeof data?.seed === 'number') {
+    const seed = seeds[data.seed]
+    return seed ? {...seed, author: context.appSlug} : null
+  }
+  if (typeof data?.thread === 'string') {
+    const json = await redis.get(Key.thread(data.thread))
+    return json ? (parseJson(json) as Thread) : null
+  }
+  return null
 }
 
 /**
- * The game's comments on a post that still stand, best first. Scores come from Reddit, and a
- * comment that was removed, marked as spam or deleted drops off.
+ * Counts a player's translation and says whether it's within the minute's allowance. Each minute
+ * has its own counter, so a counter left without its expiry can't block anyone past its minute.
+ */
+async function allowTranslation(userId: string): Promise<boolean> {
+  const key = Key.rateTranslate(userId, Math.floor(Date.now() / minuteMs))
+  const count = await redis.incrBy(key, 1)
+  if (count === 1) await redis.expire(key, 2 * 60)
+  return count <= translationsPerMinute
+}
+
+/**
+ * The post's translations, best first: its top-level comments that read as one (see
+ * `readComment`), as they read now, with their Reddit scores. Removed and spam comments drop off.
  */
 async function topTranslations(postId: Post['id']): Promise<Translation[]> {
   const cached = await redis.get(Key.top(postId))
   if (cached) return parseJson(cached) as Translation[]
 
-  const stored = await redis.hGetAll(Key.translations(postId))
-  let list: Translation[] = []
-  if (Object.keys(stored).length) {
-    const comments = await reddit
-      .getComments({postId, depth: 1, limit: 1000, pageSize: 100, sort: 'top'})
-      .all()
-    for (const comment of comments) {
-      const json = stored[comment.id]
-      if (!json || comment.removed || comment.spam) continue
-      if (comment.body === '[deleted]' || comment.authorName === '[deleted]')
-        continue
-      const {by, tag, text} = parseJson(json) as StoredTranslation
-      list.push({
-        id: comment.id,
-        by,
-        tag,
-        text,
-        score: comment.score,
-        permalink: comment.permalink,
-      })
-    }
-    list.sort((x, y) => y.score - x.score)
-    list = list.slice(0, maxListed)
+  const comments = await reddit
+    .getComments({postId, depth: 1, limit: 1000, pageSize: 100, sort: 'top'})
+    .all()
+  const list: Translation[] = []
+  for (const comment of comments) {
+    if (comment.removed || comment.spam || comment.authorName === '[deleted]')
+      continue
+    const translation = readComment(comment.body)
+    if (!translation) continue
+    list.push({
+      ...translation,
+      id: comment.id,
+      by: comment.authorName,
+      score: comment.score,
+      permalink: comment.permalink,
+    })
   }
-  await redis.set(Key.top(postId), JSON.stringify(list), {
+  list.sort((x, y) => y.score - x.score)
+  const top = list.slice(0, maxListed)
+  await redis.set(Key.top(postId), JSON.stringify(top), {
     expiration: new Date(Date.now() + topCacheSeconds * 1000),
   })
-  return list
+  return top
 }
 
 function parseJson(json: string): unknown {

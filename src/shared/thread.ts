@@ -56,9 +56,12 @@ export function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** Length in characters, so a Chinese character or an emoji counts as one. */
+/**
+ * Length as a text field's `maxlength` counts it, in UTF-16 code units, so the field's own limit
+ * and this check always agree. A Chinese character counts as one, most emoji as two.
+ */
 export function charCount(text: string): number {
-  return [...text].length
+  return text.length
 }
 
 /**
@@ -75,7 +78,10 @@ export function checkTranslation(input: unknown): Checked<TranslationInput> {
     if (!isRecord(input)) throw new Invalid('not a translation')
     const text = field(input.text, 'translation', limits.translation)
     if (!text) throw new Invalid('the translation is empty')
-    const tag = field(input.tag ?? '', 'tag', limits.tag).replace(/^#+\s*/, '')
+    // No colons in a tag: the comment's first colon is where the translation starts.
+    const tag = oneLine(
+      field(input.tag ?? '', 'tag', limits.tag).replace(/^#+|[:：]/g, ''),
+    )
     return {text, tag}
   })
 }
@@ -129,6 +135,25 @@ export function titleOf(thread: ThreadInput): string {
 /** A translation as its comment reads on Reddit: `🗣️ 我的翻译 #救自己：……`. */
 export function commentText({text, tag}: TranslationInput): string {
   return `🗣️ 我的翻译${tag ? ` #${tag}` : ''}：${text}`
+}
+
+const commentPattern =
+  /^(?:🗣️?\s*)?我的翻译\s*(?:#([^:：\n]*?)\s*)?[:：]\s*(.+)$/su
+
+/**
+ * Reads a translation back from its comment as the comment reads now, so a player's edits show.
+ * Any comment that starts the way {@link commentText} writes them counts, even one typed by hand.
+ */
+export function readComment(body: string): TranslationInput | undefined {
+  // Reddit escapes &, < and > in comment bodies.
+  const unescaped = body.replace(
+    /&(amp|lt|gt);/g,
+    (_, name: string) => ({amp: '&', lt: '<', gt: '>'})[name] ?? '',
+  )
+  const match = commentPattern.exec(unescaped.trim())
+  const text = oneLine(match?.[2] ?? '')
+  if (!text) return
+  return {text, tag: oneLine(match?.[1] ?? '')}
 }
 
 /** The thread as Markdown, for old Reddit, which can't show the game. */

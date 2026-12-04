@@ -189,14 +189,13 @@ async function postTranslation(
   const button = $<HTMLButtonElement>('[type="submit"]', formEl)
   button.disabled = true // one press, one post
   try {
-    const {translation} = await api<PostTranslateRsp>(Endpoint.Translate, {
-      text: draft.text,
-      tag: draft.tag,
-    })
+    const sent = {text: draft.text, tag: draft.tag}
+    const {translation} = await api<PostTranslateRsp>(Endpoint.Translate, sent)
     translations = [...translations, translation]
-    draft.text = ''
-    draft.tag = ''
-    render(`#tr-${CSS.escape(translation.id)}`)
+    // Keep anything the player typed while it was posting.
+    if (draft.text === sent.text) draft.text = ''
+    if (draft.tag === sent.tag) draft.tag = ''
+    if (view === 'game') render(`#tr-${CSS.escape(translation.id)}`)
   } catch (err) {
     button.disabled = false
     error.innerHTML = failure(err)
@@ -431,18 +430,22 @@ async function postThread(
   }
   const button = $<HTMLButtonElement>('[type="submit"]', formEl)
   button.disabled = true // one press, one post
+  let url: string
   try {
-    const {url} = await api<PostSubmitRsp>(Endpoint.Submit, {
-      thread: check.value,
-    })
-    form = blankForm()
-    $('.form-foot').innerHTML =
-      '<p class="status-note" tabindex="-1" id="postedNote"><span aria-hidden="true">✓</span> 发出了，正在打开 <span lang="en">Posted. Opening it…</span></p>'
-    $('#postedNote').focus()
-    navigateTo(url)
+    url = (await api<PostSubmitRsp>(Endpoint.Submit, {thread: check.value})).url
   } catch (err) {
     button.disabled = false
     error.innerHTML = failure(err)
+    return
+  }
+  // The post is up even if the player left the form while it went: open it either way.
+  form = blankForm()
+  navigateTo(url)
+  const foot = document.querySelector('.form-foot')
+  if (foot) {
+    foot.innerHTML =
+      '<p class="status-note" tabindex="-1" id="postedNote"><span aria-hidden="true">✓</span> 发出了，正在打开 <span lang="en">Posted. Opening it…</span></p>'
+    document.querySelector<HTMLElement>('#postedNote')?.focus()
   }
 }
 
@@ -512,7 +515,11 @@ document.addEventListener('click', event => {
     input.value = data.value ?? ''
     input.dispatchEvent(new Event('input', {bubbles: true}))
   } else if (data.remove !== undefined) {
-    form.lines.splice(Number(data.remove), 1)
+    const removed = Number(data.remove)
+    form.lines.splice(removed, 1)
+    // Keep the same line marked: removing an earlier line moves it up one. If the marked line
+    // itself goes, the next one (or the new last one) takes its place.
+    if (removed < form.target) form.target--
     form.target = Math.min(form.target, form.lines.length - 1)
     render('#addLine')
   } else if (button.id === 'addLine') {
@@ -579,13 +586,15 @@ document.addEventListener('focusout', event => {
   if (el.dataset?.error && el.dataset.dirty) markField(el, !isValid(el))
 })
 
-// Enter never posts: only the button does. In a one-line field it moves to the next field,
-// except while an IME is composing, when Enter confirms the characters.
+// Enter never posts: only the button does. In a one-line field it moves to the next field.
 document.addEventListener('keydown', event => {
   const el = event.target as HTMLInputElement
   if (event.key !== 'Enter' || el.tagName !== 'INPUT' || !el.form) return
+  // While an IME is composing, Enter confirms the characters, so leave it be. Browsers don't
+  // submit a form on an Enter the IME takes. Safari reports that Enter as keyCode 229.
+  if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
-  if (event.isComposing || event.keyCode === 229 || el.type === 'radio') return
+  if (el.type === 'radio') return
   const inputs = [
     ...el.form.querySelectorAll<HTMLElement>('.text-in, .field-text'),
   ]

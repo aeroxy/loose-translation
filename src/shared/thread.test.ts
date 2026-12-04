@@ -8,6 +8,7 @@ import {
   fallbackText,
   listener,
   playerText,
+  readComment,
   type ThreadInput,
   titleOf,
   zhName,
@@ -107,10 +108,12 @@ test('bad threads say what is wrong', () => {
   for (const [input, message] of cases) assert.equal(error(input), message)
 })
 
-test('limits count characters, so Chinese and emoji count as one each', () => {
-  assert.equal(error({...scene, where: '🏠'.repeat(40)}), undefined)
+test("limits count the way a field's maxlength does, so the two agree", () => {
+  assert.equal(error({...scene, where: '家'.repeat(40)}), undefined)
+  // An emoji is two UTF-16 code units, as the browser counts it.
+  assert.equal(error({...scene, where: '🏠'.repeat(20)}), undefined)
   assert.equal(
-    error({...scene, where: '🏠'.repeat(41)}),
+    error({...scene, where: '🏠'.repeat(21)}),
     'where is over 40 characters',
   )
 })
@@ -181,4 +184,41 @@ test("Reddit's review gets everything the player wrote", () => {
   for (const part of [scene.where, scene.a, scene.b, scene.actual])
     assert.ok(text.includes(part))
   for (const line of scene.lines) assert.ok(text.includes(line.text))
+})
+
+test('a tag loses its colons, so the comment still reads back', () => {
+  assert.deepEqual(checkTranslation({text: 'x', tag: '#说:人：话'}), {
+    ok: true,
+    value: {text: 'x', tag: '说人话'},
+  })
+})
+
+test('a translation reads back from its comment', () => {
+  for (const translation of [
+    {text: '你完了。', tag: '说人话'},
+    {text: '#1 不行', tag: ''},
+    {text: 'a: b：c', tag: 'x#y'},
+  ])
+    assert.deepEqual(readComment(commentText(translation)), translation)
+})
+
+test('comments read as they are now: edited, typed by hand, or escaped by Reddit', () => {
+  assert.deepEqual(readComment('我的翻译：你完了'), {text: '你完了', tag: ''})
+  assert.deepEqual(readComment('🗣 我的翻译 #说人话: 你完了'), {
+    text: '你完了',
+    tag: '说人话',
+  })
+  assert.deepEqual(readComment('🗣️ 我的翻译：&lt;3 &amp; more'), {
+    text: '<3 & more',
+    tag: '',
+  })
+  assert.deepEqual(readComment('🗣️ 我的翻译：line one\n\nEDIT: line two'), {
+    text: 'line one EDIT: line two',
+    tag: '',
+  })
+})
+
+test('other comments are not translations', () => {
+  for (const body of ['great post', '我的翻译', '🗣️ 我的翻译：  ', '[removed]'])
+    assert.equal(readComment(body), undefined, body)
 })
