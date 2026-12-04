@@ -49,6 +49,8 @@ let failNextPost: boolean
 let slowFailingPost: Promise<void> | undefined
 /** A key whose writes fail, as if Redis were down. */
 let failingKey: string | undefined
+/** Runs on each read, before it answers. */
+let onGet: ((key: string) => void) | undefined
 let subscribed: number
 let listings: number
 let listed: ListedComment[]
@@ -66,7 +68,10 @@ const originalReddit = {
 }
 
 before(async () => {
-  redis.get = async key => values.get(key)
+  redis.get = async key => {
+    onGet?.(key)
+    return values.get(key)
+  }
   // Like Devvit's own RedisMock: '' when NX finds the key, 'OK' when set.
   redis.set = async (key, value, options) => {
     if (key === failingKey) throw Error('redis is down')
@@ -101,9 +106,10 @@ before(async () => {
         })
         return tx
       },
+      // Like Redis, one answer per queued command.
       exec: async () => {
         for (const write of queued) write()
-        return []
+        return queued.map(() => 'OK')
       },
       unwatch: async () => tx,
     }
@@ -199,6 +205,7 @@ beforeEach(() => {
   failNextPost = false
   slowFailingPost = undefined
   failingKey = undefined
+  onGet = undefined
 })
 
 const thread: ThreadInput = {
@@ -591,4 +598,17 @@ test('a seed post that outlives its lock leaves later calls alone', async () => 
     posts.map(p => p.postData),
     [{seed: 1}],
   )
+})
+
+test('a seed call whose lock runs out before it takes the seed posts nothing', async () => {
+  // Just as this call reads the index, its lock runs out and another call takes it.
+  onGet = key => {
+    if (key !== Key.seedNext) return
+    values.set(Key.seedLock, 'another call')
+    onGet = undefined
+  }
+  assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)
+  assert.equal(posts.length, 0)
+  assert.equal(values.has(Key.seedNext), false)
+  assert.equal(values.get(Key.seedLock), 'another call')
 })

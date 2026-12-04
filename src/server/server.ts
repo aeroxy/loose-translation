@@ -279,10 +279,15 @@ async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
     const index = Number((await redis.get(Key.seedNext)) ?? 0)
     const seed = seeds[index]
     if (!seed) return 'used up'
-    // Take the seed first, and give it back if Reddit refuses the post. If the post took so long
-    // that the lock ran out, another call may have moved on: then the seed is skipped instead,
-    // which is better than posting one twice.
-    await redis.set(Key.seedNext, `${index + 1}`)
+    // Take the seed first, and only while this call still holds the lock: if the lock ran out
+    // since the read above, another call may be taking the same seed, so post nothing.
+    const taken = await whileHoldingSeedLock(token, tx =>
+      tx.set(Key.seedNext, `${index + 1}`),
+    )
+    if (!taken) return 'busy'
+    // Give the seed back if Reddit refuses the post. If the post took so long that the lock ran
+    // out, another call may have moved on: then the seed is skipped instead, which is better
+    // than posting one twice.
     const postData: GamePostData = {seed: index}
     try {
       return await reddit.submitCustomPost({
@@ -302,19 +307,23 @@ async function postNextSeed(): Promise<Post | 'busy' | 'used up'> {
   }
 }
 
-/** Makes `change` in one transaction, but only while `token` still holds the seed lock. */
+/**
+ * Makes `change` in one transaction, but only while `token` still holds the seed lock, and says
+ * whether it was made. Redis drops the whole transaction, and answers nothing, if the lock changed
+ * after the check.
+ */
 async function whileHoldingSeedLock(
   token: string,
   change: (tx: TxClientLike) => Promise<unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const tx = await redis.watch(Key.seedLock)
   if ((await redis.get(Key.seedLock)) !== token) {
     await tx.unwatch()
-    return
+    return false
   }
   await tx.multi()
   await change(tx)
-  await tx.exec()
+  return (await tx.exec()).length > 0
 }
 
 /** The current post's thread, found through its `postData`. */
