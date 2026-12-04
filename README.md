@@ -8,7 +8,7 @@ Made for [r/chn](https://www.reddit.com/r/chn/). Every button and label is in Ch
 
 ## Playing
 
-- **Translate:** open a post, write your version, add a tag if you like (#救自己, #说人话, or your own), and post it. It goes up as your own comment on the post.
+- **Translate:** open a post, write your version, add a tag if you like (#救自己, #说人话, or your own), and post it. It goes up as your own comment on the post, starting `🗣️ 我的翻译`. Any comment that starts that way counts, even one typed by hand, and the game shows it as it reads now, edits included.
 - **Vote:** the top translations are the post's comments, ranked by Reddit score. Tap ▲ next to one to open it on Reddit and vote.
 - **Reveal:** what really got said is one tap away, whether or not you've translated.
 - **Submit:** write down where it happened, who was talking (anyone: 妈妈 and the teacher, 老板 and the team, 老公 and 老婆), the line, and optionally what really got said and what happened next. It goes up as your own post. One new thread an hour.
@@ -22,14 +22,14 @@ Translations, new threads and joining the subreddit happen as you, each only whe
 - Installing the app posts the first thread from a library of 40 seed threads.
 - After that, a seed thread goes up at 12:00 UTC on days when no player has posted a thread in the last 24 hours, until the library runs out.
 - Moderators can post the next seed thread any time from the subreddit menu with **New Loose Translation seed thread**.
-- Translations and threads are ordinary comments and posts under players' names, so Reddit's moderation tools and reports work on them. A comment you remove drops off the game's list within a minute.
+- Translations and threads are ordinary comments and posts under players' names, so Reddit's moderation tools and reports work on them. The game reads translations from the post's comments, so a comment you remove drops off its list for anyone who opens the game half a minute later. A game already open keeps showing it until it's reopened.
 
 ## Data and privacy
 
 The app stores, in its storage on Reddit:
 
-- each post's thread, as written, with its author's username
-- for each translation comment: its ID, author's username, tag and text
+- each player's thread, as written, with its author's username, stored just before its post goes up. Seed posts need nothing stored: they point at their place in the library.
+- each post's top translations, for half a minute, so busy posts don't read their comments on every view. Translations themselves aren't stored: they're the post's comments.
 - short-lived counters that limit how often a player posts: a few translations a minute and one thread an hour
 - the seed library's position, and when a player last posted a thread
 

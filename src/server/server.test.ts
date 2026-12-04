@@ -19,10 +19,17 @@ import {
   type GetThreadRsp,
   type PostSubmitRsp,
   type PostTranslateRsp,
+  type Translation,
 } from '../shared/api.ts'
 import type {Thread, ThreadInput} from '../shared/thread.ts'
 import {seeds} from './seeds.ts'
-import {Key, maxBodyBytes, onReq, translationsPerMinute} from './server.ts'
+import {
+  type GamePostData,
+  Key,
+  maxBodyBytes,
+  onReq,
+  translationsPerMinute,
+} from './server.ts'
 
 type SubmitOptions = Parameters<typeof reddit.submitCustomPost>[0]
 type ListedComment = Pick<
@@ -35,6 +42,7 @@ let server: Server
 let serverURL: string
 let userId: string | undefined
 let username: string | undefined
+let postData: GamePostData | undefined
 let modPerms: string[]
 let failNextPost: boolean
 let subscribed: number
@@ -43,7 +51,6 @@ let listed: ListedComment[]
 const posts: SubmitOptions[] = []
 const comments: {id: string; text: string; runAs?: string}[] = []
 const values = new Map<string, string>()
-const hashes = new Map<string, Map<string, string>>()
 const expiries = new Map<string, number>()
 const originals = {...redis}
 const originalReddit = {
@@ -64,10 +71,7 @@ before(async () => {
     return 'OK'
   }
   redis.del = async (...keys) => {
-    for (const key of keys) {
-      values.delete(key)
-      hashes.delete(key)
-    }
+    for (const key of keys) values.delete(key)
   }
   redis.incrBy = async (key, by) => {
     const value = Number(values.get(key) ?? 0) + by
@@ -77,14 +81,6 @@ before(async () => {
   redis.expire = async (key, seconds) => {
     expiries.set(key, Date.now() + seconds * 1000)
   }
-  redis.hSet = async (key, fieldValues) => {
-    const hash = hashes.get(key) ?? new Map<string, string>()
-    for (const [field, value] of Object.entries(fieldValues))
-      hash.set(field, value)
-    hashes.set(key, hash)
-    return Object.keys(fieldValues).length
-  }
-  redis.hGetAll = async key => Object.fromEntries(hashes.get(key) ?? [])
 
   reddit.getCurrentUser = async () =>
     userId
@@ -98,9 +94,8 @@ before(async () => {
       throw Error('reddit is down')
     }
     posts.push(options)
-    const id = `t3_p${posts.length}`
     return {
-      id,
+      id: `t3_p${posts.length}`,
       url: `https://www.reddit.com/r/test/comments/p${posts.length}/`,
     } as unknown as Post
   }
@@ -131,6 +126,7 @@ before(async () => {
         appName: 'loose-translation',
         appSlug: 'loose-translation',
         postId,
+        postData,
         subredditName: 'test',
         userId,
         username,
@@ -156,7 +152,6 @@ after(async () => {
 
 beforeEach(() => {
   values.clear()
-  hashes.clear()
   expiries.clear()
   posts.length = 0
   comments.length = 0
@@ -165,6 +160,7 @@ beforeEach(() => {
   subscribed = 0
   userId = 't2_123'
   username = 'milktea_mei'
+  postData = undefined
   modPerms = []
   failNextPost = false
 })
@@ -179,6 +175,7 @@ const thread: ThreadInput = {
   actual: '下周开始周六上班。',
   note: '',
 }
+const seedAuthor = 'loose-translation'
 
 function get(path: string): Promise<Response> {
   return fetch(`${serverURL}${path}`)
@@ -192,28 +189,31 @@ function post(path: string, body: unknown = {}): Promise<Response> {
   })
 }
 
-function saveThread(): void {
-  values.set(Key.thread(postId), JSON.stringify({...thread, author: 'boss'}))
+/** Makes the current post a player's, with its thread stored as the submit route stores it. */
+function playerPost(): void {
+  values.set(Key.thread('t-1'), JSON.stringify({...thread, author: 'boss'}))
+  postData = {thread: 't-1'}
 }
 
-function storedThread(id: string): Thread | undefined {
-  const json = values.get(Key.thread(id))
+function storedThread(threadId: string): Thread | undefined {
+  const json = values.get(Key.thread(threadId))
   return json ? (JSON.parse(json) as Thread) : undefined
 }
 
 function listedComment(
   id: Comment['id'],
   score: number,
+  body: string,
   extra: Partial<ListedComment> = {},
 ): ListedComment {
   return {
     id,
     score,
+    body,
     permalink: `/r/test/comments/123/_/${id}/`,
     removed: false,
     spam: false,
-    body: 'body',
-    authorName: 'someone',
+    authorName: `author_${id}`,
     ...extra,
   }
 }
@@ -221,6 +221,10 @@ function listedComment(
 async function errorOf(rsp: Promise<Response>): Promise<[number, string]> {
   const r = await rsp
   return [r.status, ((await r.json()) as ErrorRsp).error]
+}
+
+async function threadOf(): Promise<GetThreadRsp> {
+  return (await (await get(Endpoint.Thread)).json()) as GetThreadRsp
 }
 
 test('a post without a thread has nothing to show', async () => {
@@ -234,49 +238,44 @@ test('a post without a thread has nothing to show', async () => {
   assert.equal(listings, 0)
 })
 
-test("the thread lists the game's standing comments, best first", async () => {
-  saveThread()
-  const stored = (by: string, text: string) =>
-    JSON.stringify({by, tag: '说人话', text})
-  hashes.set(
-    Key.translations(postId),
-    new Map([
-      ['t1_low', stored('a', 'low')],
-      ['t1_high', stored('b', 'high')],
-      ['t1_removed', stored('c', 'removed')],
-      ['t1_spam', stored('d', 'spam')],
-      ['t1_deleted', stored('e', 'deleted')],
-      ['t1_gone', stored('f', 'gone')],
-    ]),
-  )
+test('a seed post shows its seed from the library', async () => {
+  postData = {seed: 3}
+  assert.deepEqual((await threadOf()).thread, {...seeds[3], author: seedAuthor})
+})
+
+test('a player post shows the thread stored for it', async () => {
+  playerPost()
+  assert.deepEqual((await threadOf()).thread, {...thread, author: 'boss'})
+})
+
+test("translations are the post's comments as they read now, best first", async () => {
+  playerPost()
   listed = [
-    listedComment('t1_low', 2),
-    listedComment('t1_other', 99), // a plain comment, not a translation
-    listedComment('t1_high', 40),
-    listedComment('t1_removed', 50, {removed: true}),
-    listedComment('t1_spam', 50, {spam: true}),
-    listedComment('t1_deleted', 50, {body: '[deleted]'}),
-    listedComment('t1_gone', 50, {authorName: '[deleted]'}),
+    listedComment('t1_low', 2, '🗣️ 我的翻译 #说人话：low'),
+    listedComment('t1_plain', 99, 'nice one'),
+    listedComment('t1_high', 40, '🗣️ 我的翻译：high, edited'),
+    listedComment('t1_hand', 10, '我的翻译：typed by hand'),
+    listedComment('t1_removed', 50, '🗣️ 我的翻译：x', {removed: true}),
+    listedComment('t1_spam', 50, '🗣️ 我的翻译：x', {spam: true}),
+    listedComment('t1_gone', 50, '🗣️ 我的翻译：x', {authorName: '[deleted]'}),
   ]
-  const rsp = (await (await get(Endpoint.Thread)).json()) as GetThreadRsp
-  assert.equal(rsp.thread?.where, '公司 At work')
-  assert.deepEqual(rsp.translations, [
-    {
-      id: 't1_high',
-      by: 'b',
-      tag: '说人话',
-      text: 'high',
-      score: 40,
-      permalink: '/r/test/comments/123/_/t1_high/',
-    },
-    {
-      id: 't1_low',
-      by: 'a',
-      tag: '说人话',
-      text: 'low',
-      score: 2,
-      permalink: '/r/test/comments/123/_/t1_low/',
-    },
+  const translation = (
+    id: string,
+    score: number,
+    text: string,
+    tag = '',
+  ): Translation => ({
+    text,
+    tag,
+    id,
+    by: `author_${id}`,
+    score,
+    permalink: `/r/test/comments/123/_/${id}/`,
+  })
+  assert.deepEqual((await threadOf()).translations, [
+    translation('t1_high', 40, 'high, edited'),
+    translation('t1_hand', 10, 'typed by hand'),
+    translation('t1_low', 2, 'low', '说人话'),
   ])
 
   // The list is cached for a short while, so views don't list comments every time.
@@ -285,9 +284,10 @@ test("the thread lists the game's standing comments, best first", async () => {
   assert.ok((expiries.get(Key.top(postId)) ?? 0) <= Date.now() + 30_000)
 })
 
-test('a translation posts as the player and joins the list', async () => {
-  saveThread()
+test('a translation posts as the player, and nothing else is stored', async () => {
+  playerPost()
   values.set(Key.top(postId), '[]')
+  const before = new Set(values.keys())
   const rsp = await post(Endpoint.Translate, {
     text: ' 周末加班，\n没有加班费。 ',
     tag: '#说人话',
@@ -295,10 +295,10 @@ test('a translation posts as the player and joins the list', async () => {
   assert.equal(rsp.status, 200)
   assert.deepEqual<PostTranslateRsp>(await rsp.json(), {
     translation: {
+      text: '周末加班， 没有加班费。',
+      tag: '说人话',
       id: 't1_c1',
       by: 'milktea_mei',
-      tag: '说人话',
-      text: '周末加班， 没有加班费。',
       score: 1,
       permalink: '/r/test/comments/123/_/t1_c1/',
     },
@@ -310,22 +310,17 @@ test('a translation posts as the player and joins the list', async () => {
       runAs: 'USER',
     },
   ])
-  assert.deepEqual(
-    Object.fromEntries(hashes.get(Key.translations(postId)) ?? []),
-    {
-      t1_c1: JSON.stringify({
-        by: 'milktea_mei',
-        tag: '说人话',
-        text: '周末加班， 没有加班费。',
-      }),
-    },
-  )
-  // The cached list is dropped so the next view includes it.
+  // The cached list is dropped so the next view includes it. Only the rate counter is new.
   assert.equal(values.has(Key.top(postId)), false)
+  const added = [...values.keys()].filter(key => !before.has(key))
+  assert.ok(
+    added.every(key => key.startsWith('rate:tr:')),
+    `${added}`,
+  )
 })
 
 test('translations need a player, a thread and text', async () => {
-  saveThread()
+  playerPost()
   assert.deepEqual(await errorOf(post(Endpoint.Translate, {text: ' '})), [
     400,
     'the translation is empty',
@@ -346,7 +341,7 @@ test('translations need a player, a thread and text', async () => {
   ])
   userId = 't2_123'
   username = 'milktea_mei'
-  values.clear()
+  postData = undefined
   assert.deepEqual(await errorOf(post(Endpoint.Translate, {text: 'x'})), [
     404,
     'this post has no thread',
@@ -355,7 +350,10 @@ test('translations need a player, a thread and text', async () => {
 })
 
 test('a player can post a few translations a minute', async () => {
-  saveThread()
+  playerPost()
+  // A counter from an earlier minute that lost its expiry blocks nothing.
+  const minute = Math.floor(Date.now() / 60_000)
+  values.set(Key.rateTranslate('t2_123', minute - 1), '99')
   for (let i = 0; i < translationsPerMinute; i++)
     assert.equal((await post(Endpoint.Translate, {text: `${i}`})).status, 200)
   assert.deepEqual(await errorOf(post(Endpoint.Translate, {text: 'more'})), [
@@ -363,10 +361,13 @@ test('a player can post a few translations a minute', async () => {
     'too many translations, wait a minute',
   ])
   assert.equal(comments.length, translationsPerMinute)
-  assert.ok(expiries.has(Key.rateTranslate('t2_123')))
+  const counters = [...expiries.keys()].filter(key =>
+    key.startsWith('rate:tr:t2_123:'),
+  )
+  assert.equal(counters.length, 1)
 })
 
-test('a new thread posts as the player, once an hour', async () => {
+test('a new thread is stored before its post, which points at it', async () => {
   const rsp = await post(Endpoint.Submit, {thread: {...thread, a: '  '}})
   assert.equal(rsp.status, 200)
   assert.deepEqual<PostSubmitRsp>(await rsp.json(), {
@@ -384,7 +385,8 @@ test('a new thread posts as the player, once an hour', async () => {
     (options.textFallback as {text: string}).text,
     /\*\*在哪 Where:\*\* 公司 At work/,
   )
-  assert.deepEqual(storedThread('t3_p1'), {
+  const {thread: threadId} = options.postData as {thread: string}
+  assert.deepEqual(storedThread(threadId), {
     ...thread,
     a: '甲 Person A',
     author: 'milktea_mei',
@@ -433,19 +435,22 @@ test('joining subscribes the player', async () => {
   assert.equal(subscribed, 1)
 })
 
-test('the daily seed posts the next thread in the library as the app', async () => {
+test('the daily seed posts the next seed as the app, pointing at it', async () => {
   assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)
   assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)
-  assert.equal(posts.length, 2)
-  assert.equal(posts[0]?.runAs, undefined)
-  assert.deepEqual(storedThread('t3_p1'), {
-    ...seeds[0],
-    author: 'loose-translation',
-  })
-  assert.deepEqual(storedThread('t3_p2'), {
-    ...seeds[1],
-    author: 'loose-translation',
-  })
+  assert.deepEqual(
+    posts.map(p => [p.runAs, p.postData]),
+    [
+      [undefined, {seed: 0}],
+      [undefined, {seed: 1}],
+    ],
+  )
+  assert.equal(
+    posts[1]?.title,
+    '你会怎么翻？公司：我们是一个大家庭，大家要有主人翁意识。',
+  )
+  assert.equal(values.get(Key.seedNext), '2')
+  assert.equal(values.has(Key.seedLock), false)
 })
 
 test("the daily seed skips a day a player posted, and stops when they're used up", async () => {
@@ -462,11 +467,22 @@ test("the daily seed skips a day a player posted, and stops when they're used up
 test("a seed Reddit refuses isn't skipped", async () => {
   failNextPost = true
   assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 500)
+  assert.equal(values.get(Key.seedNext), '0')
+  assert.equal(values.has(Key.seedLock), false)
   await post(Endpoint.OnSchedulerSeed)
-  assert.deepEqual(storedThread('t3_p1'), {
-    ...seeds[0],
-    author: 'loose-translation',
-  })
+  assert.deepEqual(posts[0]?.postData, {seed: 0})
+})
+
+test('only one seed goes up at a time', async () => {
+  values.set(Key.seedLock, '1')
+  await post(Endpoint.OnSchedulerSeed)
+  modPerms = ['all']
+  const rsp = (await (await post(Endpoint.OnMenuNewSeed)).json()) as UiResponse
+  assert.equal(
+    rsp.showToast,
+    'A seed thread is already going up. Try again in a minute.',
+  )
+  assert.equal(posts.length, 0)
 })
 
 test('moderators can post a seed thread from the menu', async () => {
@@ -491,6 +507,7 @@ test('installing posts the first seed once', async () => {
   await post(Endpoint.OnAppInstall)
   await post(Endpoint.OnAppInstall) // a redelivered trigger
   assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0]?.postData, {seed: 0})
   assert.ok(expiries.has(Key.installPost))
 })
 
@@ -499,10 +516,7 @@ test('a failed install post can be retried', async () => {
   assert.equal((await post(Endpoint.OnAppInstall)).status, 500)
   assert.equal((await post(Endpoint.OnAppInstall)).status, 200)
   assert.equal(posts.length, 1)
-  assert.deepEqual(storedThread('t3_p1'), {
-    ...seeds[0],
-    author: 'loose-translation',
-  })
+  assert.deepEqual(posts[0]?.postData, {seed: 0})
 })
 
 test('unknown routes are not found', async () => {
