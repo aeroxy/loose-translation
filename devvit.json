@@ -1,0 +1,47 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "loose-translation",
+  "post": {
+    "entrypoints": {
+      "default": {"entry": "inline.html", "height": "tall"},
+      "game": {"entry": "game.html"},
+      "submit": {"entry": "game.html?view=submit"}
+    }
+  },
+  "server": {},
+  "permissions": {
+    "redis": true,
+    "reddit": {
+      "asUser": ["SUBMIT_POST", "SUBMIT_COMMENT", "SUBSCRIBE_TO_SUBREDDIT"]
+    }
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "New Loose Translation seed thread",
+        "description": "Post the next thread from the seed library.",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/on/menu/new-seed"
+      }
+    ]
+  },
+  "triggers": {
+    "onAppInstall": "/internal/on/app/install"
+  },
+  "marketingAssets": {
+    "icon": "marketing/icon.png"
+  },
+  "scheduler": {
+    "tasks": {
+      "daily-seed": {
+        "endpoint": "/internal/scheduler/seed",
+        "cron": "0 12 * * *"
+      }
+    }
+  },
+  "scripts": {
+    "dev": "npm run watch",
+    "build": "npm run build"
+  }
+}
