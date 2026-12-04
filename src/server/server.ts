@@ -137,7 +137,7 @@ async function routeGetThread(): Promise<GetThreadRsp | ErrorRsp> {
   return {
     thread,
     translations: thread ? await topTranslations(postId) : [],
-    joined: userId ? Boolean(await redis.get(Key.joined(userId))) : false,
+    joined: userId ? await hasJoined(userId) : false,
   }
 }
 
@@ -335,6 +335,17 @@ async function whileHoldingSeedLock(
   await tx.multi()
   await change(tx)
   return (await tx.exec()).length > 0
+}
+
+/** Whether the player joined through the game. Only the join button's label hangs on it, so a
+ * failed read counts as no. */
+async function hasJoined(userId: string): Promise<boolean> {
+  try {
+    return Boolean(await redis.get(Key.joined(userId)))
+  } catch (err) {
+    console.error(`joined not read; ${err}`)
+    return false
+  }
 }
 
 /** The current post's thread, found through its `postData`. */

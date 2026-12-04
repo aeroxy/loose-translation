@@ -15,11 +15,16 @@ let loading: Promise<unknown> | undefined
  */
 export function loadBot(): void {
   if (loading !== undefined) return
-  loading = import('./boopface.ts').catch(err => {
-    console.error(`bot didn't load; ${err}`)
-    document.documentElement.dataset.bot = 'none'
-    loading = undefined
-  })
+  loading = import('./boopface.ts').then(
+    () => {
+      delete document.documentElement.dataset.bot
+    },
+    err => {
+      console.error(`bot didn't load; ${err}`)
+      document.documentElement.dataset.bot = 'none'
+      loading = undefined
+    },
+  )
 }
 
 /** Has the bot with this id do something, once its code has loaded. */

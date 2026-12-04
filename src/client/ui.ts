@@ -160,7 +160,7 @@ export function joinPill({
   subreddit = 'chn',
 }: InlineCardOptions): string {
   if (joined)
-    return `<span class="join-pill joined"><span aria-hidden="true">✓</span> 已加入 r/${subreddit}</span>`
+    return `<span class="join-pill joined" id="joinedPill" tabindex="-1"><span aria-hidden="true">✓</span> 已加入 r/${subreddit} <span class="visually-hidden">Joined</span></span>`
   return `<button type="button" class="join-pill" data-join ${preview ? 'disabled' : ''}>＋ 加入 r/${subreddit} <span class="visually-hidden">Join</span></button>`
 }
 
