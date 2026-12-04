@@ -492,6 +492,12 @@ test('joining subscribes the player, and the game stops asking', async () => {
   assert.equal(subscribed, 1)
 })
 
+test("a join Reddit made isn't failed by noting it", async () => {
+  failingKey = Key.joined('t2_123')
+  assert.equal((await post(Endpoint.Subscribe)).status, 200)
+  assert.equal(subscribed, 1)
+})
+
 test('the daily seed posts the next seed as the app, pointing at it', async () => {
   assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)
   assert.equal((await post(Endpoint.OnSchedulerSeed)).status, 200)

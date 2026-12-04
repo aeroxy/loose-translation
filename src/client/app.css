@@ -889,6 +889,10 @@ boop-face {
   display: block;
   flex: none;
 }
+/* Without its code the bot can't draw, so it takes no space. */
+[data-bot='none'] boop-face {
+  display: none;
+}
 /* Hold the bot's space until its code loads, so nothing shifts when it appears. */
 boop-face:not(:defined) {
   inline-size: var(--bot-size);
