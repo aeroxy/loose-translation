@@ -18,8 +18,15 @@ export type Translation = {
   permalink: string
 }
 
-/** This post's thread, or null for a post without one, with its top translations. */
-export type GetThreadRsp = {thread: Thread | null; translations: Translation[]}
+/**
+ * This post's thread, or null for a post without one, with its top translations, and whether the
+ * player joined the subreddit through the game (Reddit doesn't tell apps who's subscribed).
+ */
+export type GetThreadRsp = {
+  thread: Thread | null
+  translations: Translation[]
+  joined: boolean
+}
 
 /** Posts a translation as the player's own comment. */
 export type PostTranslateReq = TranslationInput

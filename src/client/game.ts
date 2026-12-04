@@ -11,7 +11,6 @@ import {
   Endpoint,
   type GetThreadRsp,
   type PostSubmitRsp,
-  type PostSubscribeRsp,
   type PostTranslateRsp,
   type Translation,
 } from '../shared/api.ts'
@@ -27,6 +26,8 @@ import {
   titleOf,
   zhName,
 } from '../shared/thread.ts'
+import {botHTML, loadBot, withBot} from './bot.ts'
+import {joinSubreddit, subredditName} from './join.ts'
 import {
   $,
   api,
@@ -71,6 +72,7 @@ async function load(): Promise<void> {
     const rsp = await api<GetThreadRsp>(Endpoint.Thread)
     thread = rsp.thread
     translations = rsp.translations
+    joined = rsp.joined
   } catch {
     $('#app').innerHTML = `<div class="page-note">
         <p>没加载出来 <span lang="en">This didn't load.</span></p>
@@ -79,6 +81,7 @@ async function load(): Promise<void> {
     return
   }
   render()
+  loadBot()
 }
 
 /** Shows the current view, then focuses `focus` if given. */
@@ -105,7 +108,10 @@ function renderGame(t: Thread): void {
 
     <section class="section">
       <form class="translate-box" id="trForm" novalidate>
-        <label class="dir" for="trText">✍️ ${esc(dir.zh)} · <span lang="en">${esc(dir.en)}</span></label>
+        <div class="dir-row">
+          <label class="dir" for="trText">✍️ ${esc(dir.zh)} · <span lang="en">${esc(dir.en)}</span></label>
+          ${botHTML('trBot', 44)}
+        </div>
         <textarea class="field-text" id="trText" required maxlength="${limits.translation}" data-error="err-tr" aria-invalid="false" placeholder="${esc(dir.placeholder)}">${esc(draft.text)}</textarea>
         ${errorMsg('err-tr', '先写下你的翻译', 'Write your translation first.')}
         <label class="mini" for="trTag">标签 <span lang="en">Tag</span> <span class="hint">· 可选，随便写 <span lang="en">optional, anything you like</span></span></label>
@@ -153,6 +159,7 @@ function renderGame(t: Thread): void {
   const reveal = $<HTMLDetailsElement>('#reveal')
   reveal.addEventListener('toggle', () => {
     revealed = reveal.open
+    if (reveal.open) withBot('trBot', bot => bot.play('wink'))
   })
   hintScrollers($('#app'))
 }
@@ -169,7 +176,7 @@ function translationItem(tr: Translation, mine: boolean): string {
 function joinRow(error = ''): string {
   if (joined)
     return '<p class="status-note" id="joinedNote" tabindex="-1"><span aria-hidden="true">✓</span> 已加入 <span lang="en">Joined</span></p>'
-  return `<button type="button" class="btn ghost" id="subBtn">${bi(`＋ 加入 r/${esc(context?.subredditName ?? 'chn')}`, 'Join')}</button>
+  return `<button type="button" class="btn ghost" id="subBtn">${bi(`＋ 加入 r/${subredditName()}`, 'Join')}</button>
     <p class="form-error" role="alert">${error}</p>`
 }
 
@@ -179,7 +186,10 @@ async function postTranslation(
 ): Promise<void> {
   const error = $('#trError')
   error.textContent = ''
-  if (!validate(formEl)) return
+  if (!validate(formEl)) {
+    withBot('trBot', bot => bot.play('shake'))
+    return
+  }
   if (!me()) return showLoginPrompt()
   if (!(await canRunAsUser(event))) {
     error.innerHTML = consentNeeded
@@ -195,24 +205,36 @@ async function postTranslation(
     if (draft.text === sent.text) draft.text = ''
     if (draft.tag === sent.tag) draft.tag = ''
     if (view === 'game') render(`#tr-${CSS.escape(translation.id)}`)
+    withBot('trBot', bot => bot.play('love'))
   } catch (err) {
     button.disabled = false
     error.innerHTML = failure(err)
+    withBot('trBot', bot => bot.play('failure'))
   }
 }
 
+let typingTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Text cursors for the bot's eyes while the player types, back to idle once they stop. */
+function botTyping(): void {
+  withBot('trBot', bot => bot.input(true))
+  clearTimeout(typingTimer)
+  typingTimer = setTimeout(
+    () => withBot('trBot', bot => bot.input(false)),
+    1500,
+  )
+}
+
 async function join(event: MouseEvent): Promise<void> {
-  if (!me()) return showLoginPrompt()
   const row = $('.subscribe-row')
-  if (!(await canRunAsUser(event))) {
-    row.innerHTML = joinRow(consentNeeded)
-    return
-  }
   try {
-    await api<PostSubscribeRsp>(Endpoint.Subscribe, {})
+    const result = await joinSubreddit(event)
+    if (result === 'declined') row.innerHTML = joinRow(consentNeeded)
+    if (result !== 'joined') return
     joined = true
     row.innerHTML = joinRow()
     $('#joinedNote').focus()
+    withBot('trBot', bot => bot.play('love'))
   } catch (err) {
     row.innerHTML = joinRow(failure(err))
   }
@@ -387,8 +409,8 @@ function renderSubmit(): void {
 function renderPreview(): void {
   const t = previewThread()
   $('#preview').innerHTML =
-    `<div class="post-meta"><span class="sub">r/${esc(context?.subredditName ?? 'chn')}</span><span aria-hidden="true">·</span><span>u/${esc(me() ?? 'you')}</span></div>
-    <p class="post-title">${esc(titleOf(t))}</p>${inlineCard(t, 0, true)}`
+    `<div class="post-meta"><span class="sub">r/${subredditName()}</span><span aria-hidden="true">·</span><span>u/${esc(me() ?? 'you')}</span></div>
+    <p class="post-title">${esc(titleOf(t))}</p>${inlineCard(t, 0, {preview: true, joined, subreddit: subredditName()})}`
 }
 
 /** Rings the line to translate. */
@@ -560,6 +582,7 @@ document.addEventListener('input', event => {
   if (el.id === 'trText') {
     draft.text = el.value
     $('#trCount').textContent = `${el.value.length}`
+    botTyping()
     return
   }
   if (el.id === 'trTag') {

@@ -8,6 +8,7 @@ import {
   targetLine,
   zhName,
 } from '../shared/thread.ts'
+import {botHTML} from './bot.ts'
 
 /** One-tap suggestions. Every field is free text; these only save typing. */
 export const whereSuggestions: readonly string[] = [
@@ -142,26 +143,52 @@ export function bubble(thread: ThreadInput, line: Line, index: number): string {
   </div>`
 }
 
+/** Options for the post as it shows in the feed. */
+export type InlineCardOptions = {
+  /** Disables the buttons and keeps the bot still: the submit form's preview. */
+  preview?: boolean
+  /** The player joined the subreddit through the game, so it stops asking. */
+  joined?: boolean
+  /** The subreddit's name, escaped, for the join button. */
+  subreddit?: string
+}
+
+/** The join button at the top of the post, or what replaces it once the player has joined. */
+export function joinPill({
+  preview,
+  joined,
+  subreddit = 'chn',
+}: InlineCardOptions): string {
+  if (joined)
+    return `<span class="join-pill joined"><span aria-hidden="true">✓</span> 已加入 r/${subreddit}</span>`
+  return `<button type="button" class="join-pill" data-join ${preview ? 'disabled' : ''}>＋ 加入 r/${subreddit} <span class="visually-hidden">Join</span></button>`
+}
+
 /**
- * The post as it shows in the feed: where, the line to translate, and the two ways in. A preview
- * disables the buttons.
+ * The post as it shows in the feed: where, the line to translate, the bot asking for your take,
+ * and the two ways in.
  */
 export function inlineCard(
   thread: ThreadInput,
   count: number,
-  preview = false,
+  options: InlineCardOptions = {},
 ): string {
   const before = thread.target
-  const disabled = preview ? 'disabled' : ''
+  const disabled = options.preview ? 'disabled' : ''
   return `<div class="inline-view">
     <div class="inline-band">
       <div class="wordmark"><b>小翻译</b><span lang="en">Loose Translation</span></div>
-      <div class="where-pill">${whereEmoji(thread.where)} ${esc(thread.where)}</div>
+      ${joinPill(options)}
     </div>
     <div class="inline-body">
+      <div class="where-chip">${whereEmoji(thread.where)} ${esc(thread.where)}</div>
       <div class="inline-chat">
         ${before > 0 ? `<div class="context-note">+${before} 句上文 <span lang="en">line${before > 1 ? 's' : ''} of context</span></div>` : ''}
         ${bubble(thread, targetLine(thread), thread.target)}
+      </div>
+      <div class="bot-row">
+        ${botHTML('inlineBot', 56, options.preview)}
+        <p class="bot-say">该你了：你会怎么翻？<br><span lang="en">Your turn: how would you put it?</span></p>
       </div>
       <div class="inline-actions">
         <button type="button" class="btn primary" data-open="game" ${disabled}>${bi('翻译', 'Translate')}</button>

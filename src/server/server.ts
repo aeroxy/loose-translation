@@ -63,6 +63,8 @@ export const Key = {
   rateTranslate: (userId: string, minute: number) =>
     `rate:tr:${userId}:${minute}`,
   rateSubmit: (userId: string) => `rate:post:${userId}`,
+  /** Set once a player joins the subreddit through the game, so it stops asking. */
+  joined: (userId: string) => `joined:${userId}`,
 } as const
 
 /**
@@ -129,10 +131,14 @@ async function route(
 }
 
 async function routeGetThread(): Promise<GetThreadRsp | ErrorRsp> {
-  const {postId} = context
+  const {postId, userId} = context
   if (!postId) return {error: 'no post', status: 400}
   const thread = await currentThread()
-  return {thread, translations: thread ? await topTranslations(postId) : []}
+  return {
+    thread,
+    translations: thread ? await topTranslations(postId) : [],
+    joined: userId ? Boolean(await redis.get(Key.joined(userId))) : false,
+  }
 }
 
 async function routeTranslate(
@@ -214,8 +220,10 @@ async function routeSubmit(
 }
 
 async function routeSubscribe(): Promise<PostSubscribeRsp | ErrorRsp> {
-  if (!context.userId) return {error: 'log in to join', status: 401}
+  const {userId} = context
+  if (!userId) return {error: 'log in to join', status: 401}
   await reddit.subscribeToCurrentSubreddit()
+  await redis.set(Key.joined(userId), '1')
   return {subscribed: true}
 }
 
