@@ -9,9 +9,17 @@ export function botHTML(id: string, size: number, still = false): string {
 
 let loading: Promise<unknown> | undefined
 
-/** Loads the bot's code, once. Until then each bot holds its space empty. */
+/**
+ * Loads the bot's code, once. Until then each bot holds its space empty. If it can't load, the bots
+ * give their space back, and a later call tries again.
+ */
 export function loadBot(): void {
-  if (!loading) loading = import('./boopface.ts')
+  if (loading !== undefined) return
+  loading = import('./boopface.ts').catch(err => {
+    console.error(`bot didn't load; ${err}`)
+    document.documentElement.dataset.bot = 'none'
+    loading = undefined
+  })
 }
 
 /** Has the bot with this id do something, once its code has loaded. */

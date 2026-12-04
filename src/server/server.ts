@@ -223,7 +223,10 @@ async function routeSubscribe(): Promise<PostSubscribeRsp | ErrorRsp> {
   const {userId} = context
   if (!userId) return {error: 'log in to join', status: 401}
   await reddit.subscribeToCurrentSubreddit()
-  await redis.set(Key.joined(userId), '1')
+  // Only so the join button stops asking: failing to note it mustn't fail a join that worked.
+  await redis
+    .set(Key.joined(userId), '1')
+    .catch(err => console.error(`join not noted; ${err}`))
   return {subscribed: true}
 }
 
