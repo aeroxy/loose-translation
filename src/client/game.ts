@@ -53,10 +53,9 @@ const consentNeeded =
 
 let thread: Thread | null = null
 let translations: Translation[] = []
+// submit.html opens straight on the form; game.html on the game.
 let view: View =
-  new URLSearchParams(location.search).get('view') === 'submit'
-    ? 'submit'
-    : 'game'
+  document.documentElement.dataset.view === 'submit' ? 'submit' : 'game'
 let joined = false
 let revealed = false
 const draft = {text: '', tag: ''}

@@ -5,7 +5,7 @@
     "entrypoints": {
       "default": {"entry": "inline.html", "height": "tall"},
       "game": {"entry": "game.html"},
-      "submit": {"entry": "game.html?view=submit"}
+      "submit": {"entry": "submit.html"}
     }
   },
   "server": {},
