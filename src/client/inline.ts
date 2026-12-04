@@ -46,6 +46,8 @@ async function join(
     const result = await joinSubreddit(event)
     if (result === 'joined') {
       button.outerHTML = joinPill({joined: true, subreddit: subredditName()})
+      // Focus the note, so a screen reader says the join worked.
+      $('#joinedPill').focus({preventScroll: true})
       withBot('inlineBot', bot => bot.play('love'))
       return
     }

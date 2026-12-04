@@ -70,6 +70,7 @@ const originalReddit = {
 before(async () => {
   redis.get = async key => {
     onGet?.(key)
+    if (key === failingKey) throw Error('redis is down')
     return values.get(key)
   }
   // Like Devvit's own RedisMock: '' when NX finds the key, 'OK' when set.
@@ -490,6 +491,17 @@ test('joining subscribes the player, and the game stops asking', async () => {
     'log in to join',
   ])
   assert.equal(subscribed, 1)
+})
+
+test("a failed read of the joined note doesn't fail the page", async () => {
+  failingKey = Key.joined('t2_123')
+  const rsp = await get(Endpoint.Thread)
+  assert.equal(rsp.status, 200)
+  assert.deepEqual<GetThreadRsp>(await rsp.json(), {
+    thread: null,
+    translations: [],
+    joined: false,
+  })
 })
 
 test("a join Reddit made isn't failed by noting it", async () => {
